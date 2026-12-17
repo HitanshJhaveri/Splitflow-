@@ -48,3 +48,7 @@ npm test
 
 1. Push this folder to a private GitHub repository.
 2. Import the repository in Vercel, add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in Environment Variables, and deploy. `vercel.json` is pre-configured for SPA routing.
+
+## Phone OTP sign-in (optional activation)
+
+The name-only profile remains active unless `VITE_PHONE_AUTH_ENABLED=true` is set. For verified login, enable the Phone provider and new-user registration in Supabase Auth, configure an SMS provider, and configure server-side SMS rate limits and abuse protection. Set the public Supabase URL and publishable/anon key (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, or existing Vercel `NEXT_PUBLIC_SUPABASE_*` integration variables). Never expose a service-role key. Set `VITE_PHONE_AUTH_ENABLED=true` in the deployment environment, redeploy, and test real SMS verification before rolling out. The signed-in user's name is saved in Supabase user metadata; persisted sessions skip OTP and name on subsequent visits until sign-out or session expiry. Expense ledgers remain local and are isolated by authenticated account ID. Existing unverified ledgers are retained under their original local storage keys, not automatically assigned to a verified account. Phone signup replaces the invite-only login approach when enabled; cross-device expense sync is not implemented.

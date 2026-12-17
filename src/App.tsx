@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import { supabase } from './lib/supabase';
 import {
   Home,
   Users,
@@ -299,7 +301,9 @@ const IDB_STORE = 'app_state';
 const IDB_KEY = 'snapshot_v1';
 const LS_FALLBACK_KEY = 'splitflow_state_v1';
 
-async function saveStateToIndexedDB(state: AppState): Promise<void> {
+async function saveStateToIndexedDB(state: AppState, accountId?: string): Promise<void> {
+  const idbKey = accountId ? IDB_KEY + ':' + accountId : IDB_KEY;
+  const lsKey = accountId ? LS_FALLBACK_KEY + ':' + accountId : LS_FALLBACK_KEY;
   try {
     if (typeof indexedDB !== 'undefined') {
       await new Promise<void>((resolve, reject) => {
@@ -313,7 +317,7 @@ async function saveStateToIndexedDB(state: AppState): Promise<void> {
         req.onsuccess = () => {
           const db = req.result;
           const tx = db.transaction(IDB_STORE, 'readwrite');
-          tx.objectStore(IDB_STORE).put(state, IDB_KEY);
+          tx.objectStore(IDB_STORE).put(state, idbKey);
           tx.oncomplete = () => {
             db.close();
             resolve();
@@ -331,13 +335,15 @@ async function saveStateToIndexedDB(state: AppState): Promise<void> {
     // Fallback below
   }
   try {
-    localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(state));
+    localStorage.setItem(lsKey, JSON.stringify(state));
   } catch {
     // Storage unavailable
   }
 }
 
-async function loadStateFromIndexedDB(): Promise<AppState | null> {
+async function loadStateFromIndexedDB(accountId?: string): Promise<AppState | null> {
+  const idbKey = accountId ? IDB_KEY + ':' + accountId : IDB_KEY;
+  const lsKey = accountId ? LS_FALLBACK_KEY + ':' + accountId : LS_FALLBACK_KEY;
   try {
     if (typeof indexedDB !== 'undefined') {
       const result = await new Promise<AppState | null>((resolve, reject) => {
@@ -351,7 +357,7 @@ async function loadStateFromIndexedDB(): Promise<AppState | null> {
         req.onsuccess = () => {
           const db = req.result;
           const tx = db.transaction(IDB_STORE, 'readonly');
-          const getReq = tx.objectStore(IDB_STORE).get(IDB_KEY);
+          const getReq = tx.objectStore(IDB_STORE).get(idbKey);
           getReq.onsuccess = () => {
             db.close();
             resolve((getReq.result as AppState) || null);
@@ -369,7 +375,7 @@ async function loadStateFromIndexedDB(): Promise<AppState | null> {
     // Fallback below
   }
   try {
-    const raw = localStorage.getItem(LS_FALLBACK_KEY);
+    const raw = localStorage.getItem(lsKey);
     return raw ? (JSON.parse(raw) as AppState) : null;
   } catch {
     return null;
@@ -501,8 +507,134 @@ function Avatar({
 // MAIN APPLICATION
 // ============================================================================
 
+const phoneAuthEnabled = import.meta.env.VITE_PHONE_AUTH_ENABLED === 'true';
+type VerifiedAccount = { id: string; name: string; phone: string };
+
+function applyAccountProfile(state: AppState, account: VerifiedAccount): AppState {
+  const name = account.name.trim();
+  const me = { ...state.currentUser, name, initials: name.split(/\s+/).map(w => w[0] || '').join('').toUpperCase().slice(0, 2) };
+  return { ...state, currentUser: me, people: [me, ...state.people.filter(p => p.id !== me.id)], onboardingComplete: Boolean(name), authenticated: true };
+}
+
 export default function App() {
-  const [state, setState] = useState<AppState>(() => createInitialState());
+  return phoneAuthEnabled ? <PhoneAuthGate /> : <LedgerApp />;
+}
+
+function PhoneAuthGate() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!supabase) { setReady(true); return; }
+    let active = true;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, next) => {
+      if (active) { setSession(next); setReady(true); }
+    });
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) setError('Please verify your phone again.');
+      setSession(data.session); setReady(true);
+    }).catch(() => { if (active) { setError('Could not restore your session. Please sign in again.'); setReady(true); } });
+    return () => { active = false; subscription.unsubscribe(); };
+  }, []);
+
+  const signOut = async () => {
+    if (!supabase) return;
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
+    if (error) throw new Error(error.message);
+    setSession(null);
+  };
+
+  const saveName = async (name: string) => {
+    if (!supabase || !session) throw new Error('Please verify your phone again.');
+    const { data, error } = await supabase.auth.updateUser({ data: { splitflow_display_name: name.trim() } });
+    if (error || !data.user) throw new Error(error?.message || 'Could not save your name.');
+    const updatedUser = data.user;
+    setSession(prev => prev && prev.user.id === updatedUser.id ? { ...prev, user: updatedUser } : prev);
+  };
+
+  if (!ready) return <main className="min-h-screen grid place-items-center bg-[#F7F8FA] text-[#12263A]" role="status">Loading SplitFlow…</main>;
+  if (!supabase) return <main className="min-h-screen grid place-items-center bg-[#F7F8FA] px-6 text-center text-[#12263A]"><div><h1 className="text-2xl font-semibold">Sign-in unavailable</h1><p className="mt-3">Phone verification is not configured yet. Please try again later.</p></div></main>;
+  if (!session?.user.phone || !session.user.phone_confirmed_at) return <PhoneEntryScreen initialError={error} onVerified={setSession} />;
+  const name = typeof session.user.user_metadata?.splitflow_display_name === 'string' ? session.user.user_metadata.splitflow_display_name.trim() : '';
+  const account = { id: session.user.id, name, phone: session.user.phone };
+  return <LedgerApp key={account.id} account={account} onSaveAccountName={saveName} onSignOut={signOut} />;
+}
+
+function PhoneEntryScreen({ initialError, onVerified }: { initialError: string; onVerified: (session: Session) => void }) {
+  const [phoneInput, setPhoneInput] = useState('+91 ');
+  const [phone, setPhone] = useState('');
+  const [otp, setOtp] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(initialError);
+  const [resendAt, setResendAt] = useState(0);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!resendAt) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [resendAt]);
+  const seconds = Math.max(0, Math.ceil((resendAt - now) / 1000));
+  const btn = getBtnClasses(false);
+
+  async function sendCode(resend = false) {
+    if (!supabase || busy || (resend && seconds)) return;
+    const normalized = (resend ? phone : phoneInput).replace(/[\s()-]/g, '');
+    if (!/^\+[1-9]\d{7,14}$/.test(normalized)) { setError('Enter a valid mobile number with country code, such as +91 followed by your number.'); return; }
+    setBusy(true); setError('');
+    try {
+      const { error } = await supabase.auth.signInWithOtp({ phone: normalized, options: { channel: 'sms', shouldCreateUser: true } });
+      if (error) throw error;
+      setPhone(normalized); setOtp(''); setNow(Date.now()); setResendAt(Date.now() + 60000);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Could not send a code. Try again.'); }
+    finally { setBusy(false); }
+  }
+
+  async function verifyCode() {
+    if (!supabase || busy || !/^\d{6}$/.test(otp)) return;
+    setBusy(true); setError('');
+    try {
+      const { data, error } = await supabase.auth.verifyOtp({ phone, token: otp, type: 'sms' });
+      if (error || !data.session || !data.session.user.phone_confirmed_at) throw new Error(error?.message || 'Verification did not complete.');
+      onVerified(data.session);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Invalid or expired code. Try again.'); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <main className="min-h-screen bg-[#F7F8FA] text-[#0F172A] flex items-center justify-center px-5 py-10">
+      <div className="w-full max-w-md">
+        <div className="flex items-center justify-center gap-3 mb-9">
+          <span className="w-10 h-10 rounded-xl bg-[#12263A] text-white grid place-items-center font-editorial text-2xl">S</span>
+          <span className="font-editorial font-semibold text-2xl">SplitFlow</span>
+        </div>
+        <section className="rounded-2xl border border-[#E2E7F0] bg-white shadow-sm p-6 sm:p-9">
+          {phone && <button disabled={busy} type="button" onClick={() => { setPhone(''); setOtp(''); setError(''); }} className={btn.subtleSm + ' mb-4'}><ChevronLeft className="w-4 h-4" /> Change number</button>}
+          <h1 className="font-editorial font-semibold text-4xl tracking-tight">{phone ? 'Verify your number' : 'Welcome to SplitFlow'}</h1>
+          <p className="text-sm mt-3 text-[#526071] leading-relaxed">{phone ? 'Enter the six-digit code sent to •••• ' + phone.slice(-4) + '.' : 'Enter your mobile number to sign in or create your account.'}</p>
+          <form className="mt-7 space-y-5" onSubmit={e => { e.preventDefault(); void (phone ? verifyCode() : sendCode()); }}>
+            {phone ? <div>
+              <label htmlFor="otp" className="block text-sm font-semibold mb-2">Verification code</label>
+              <input id="otp" inputMode="numeric" autoComplete="one-time-code" maxLength={6} required value={otp} onChange={e => setOtp(e.target.value.replace(/\D/g, ''))} disabled={busy} placeholder="000000" className="w-full min-h-[52px] px-4 rounded-lg border border-[#CBD5E1] text-center tracking-[0.45em] text-xl tabular focus:outline-none focus:ring-2 focus:ring-[#12263A]/30" />
+            </div> : <div>
+              <label htmlFor="mobile" className="block text-sm font-semibold mb-2">Mobile number</label>
+              <input id="mobile" type="tel" inputMode="tel" autoComplete="tel" maxLength={24} required value={phoneInput} onChange={e => setPhoneInput(e.target.value)} disabled={busy} className="w-full min-h-[52px] px-4 rounded-lg border border-[#CBD5E1] text-base focus:outline-none focus:ring-2 focus:ring-[#12263A]/30" />
+            </div>}
+            {error && <p role="alert" className="text-sm text-[#C2413B]">{error}</p>}
+            <button type="submit" disabled={busy || (phone ? otp.length !== 6 : !phoneInput.trim())} className={'w-full min-h-[50px] ' + btn.primary + ' disabled:opacity-50 disabled:cursor-not-allowed'}>
+              {busy ? 'Please wait…' : phone ? 'Verify & continue' : 'Send OTP'} <ArrowRight className="w-4 h-4" />
+            </button>
+            {phone && <button type="button" disabled={busy || seconds > 0} onClick={() => void sendCode(true)} className="w-full text-sm font-semibold text-[#12263A] disabled:opacity-50">{seconds > 0 ? 'Resend in ' + seconds + 's' : 'Resend code'}</button>}
+          </form>
+          <p className="text-xs mt-5 text-center text-[#526071]">No password needed. Sign in securely with an SMS code.</p>
+        </section>
+      </div>
+    </main>
+  );
+}
+
+function LedgerApp({ account, onSaveAccountName, onSignOut }: { account?: VerifiedAccount; onSaveAccountName?: (name: string) => Promise<void>; onSignOut?: () => Promise<void> }) {
+  const [state, setState] = useState<AppState>(() => account ? applyAccountProfile(createInitialState(), account) : createInitialState());
   const [storageReady, setStorageReady] = useState(false);
   const [activeTab, setActiveTab] = useState<MainTab>('home');
   const [subView, setSubView] = useState<SubView>({ kind: 'none' });
@@ -582,10 +714,10 @@ export default function App() {
   // Hydrate from IndexedDB
   useEffect(() => {
     let active = true;
-    loadStateFromIndexedDB().then((saved) => {
+    loadStateFromIndexedDB(account?.id).then((saved) => {
       if (!active) return;
       if (saved && saved.currentUser && Array.isArray(saved.expenses)) {
-        setState(migrateLegacyWorkspace(saved));
+        setState(account ? applyAccountProfile(saved, account) : migrateLegacyWorkspace(saved));
         setSelectedCurrency(saved.defaultCurrency || 'INR');
       }
       setStorageReady(true);
@@ -597,8 +729,8 @@ export default function App() {
 
   useEffect(() => {
     if (!storageReady) return;
-    saveStateToIndexedDB(state);
-  }, [state, storageReady]);
+    saveStateToIndexedDB(state, account?.id);
+  }, [state, storageReady, account?.id]);
 
   useEffect(() => {
     const onOffline = () => {
@@ -1181,14 +1313,17 @@ export default function App() {
         initialName={state.currentUser.name}
         editing={editing}
         onCancel={() => setSubView({ kind: 'none' })}
-        onComplete={(name) => {
+        verifiedPhone={account?.phone}
+        onSignOut={onSignOut}
+        onComplete={async (name) => {
           const cleanName = name.trim();
           if (!cleanName) return;
+          if (onSaveAccountName) await onSaveAccountName(cleanName);
           setState(prev => {
             const me = { ...prev.currentUser, name: cleanName, initials: cleanName.split(/\s+/).map(w => w[0]).join('').toUpperCase().slice(0, 2) };
             return {
               ...prev, currentUser: me, people: [me, ...prev.people.filter(p => p.id !== me.id)],
-              onboardingComplete: true, authenticated: false, profileVersion: 1,
+              onboardingComplete: true, authenticated: Boolean(account), profileVersion: 1,
             };
           });
           setSubView({ kind: 'none' });
@@ -1575,6 +1710,8 @@ export default function App() {
               onOpenSettings={() => setSubView({ kind: 'settings' })}
               onOpenPeople={() => setSubView({ kind: 'people' })}
               onEditProfile={() => setSubView({ kind: 'edit_profile' })}
+              verifiedPhone={account?.phone}
+              onSignOut={onSignOut ? () => { void onSignOut().catch(err => showToast(err.message || 'Could not sign out.', 'error')); } : undefined}
             />
           )}
         </main>
@@ -3447,6 +3584,8 @@ function ProfileView({
   onOpenSettings,
   onOpenPeople,
   onEditProfile,
+  verifiedPhone,
+  onSignOut,
 }: {
   state: AppState;
   pendingSyncCount: number;
@@ -3454,6 +3593,8 @@ function ProfileView({
   onOpenSettings: () => void;
   onOpenPeople: () => void;
   onEditProfile: () => void;
+  verifiedPhone?: string;
+  onSignOut?: () => void;
 }) {
   const dk = state.darkMode;
   const bgCard = dk
@@ -3468,6 +3609,7 @@ function ProfileView({
         <Avatar initials={state.currentUser.initials} darkMode={dk} highlight size="lg" />
         <div>
           <h2 className="font-editorial font-semibold text-2xl">{state.currentUser.name}</h2>
+          {verifiedPhone && <p className={`text-sm ${textMuted}`}>Verified mobile · •••• {verifiedPhone.slice(-4)}</p>}
           {state.currentUser.email && <p className={`text-sm ${textMuted}`}>{state.currentUser.email}</p>}
           <p className={`text-xs mt-1 font-medium ${textMuted}`}>
             Default currency: {state.defaultCurrency} ·{' '}
@@ -3499,7 +3641,8 @@ function ProfileView({
           { label: 'People & 1-on-1 contacts', sub: `${state.people.length - 1} active connections`, icon: Users, onClick: onOpenPeople },
           { label: 'Reports & exports', sub: 'Category breakdown, exchange rates, CSV & PDF', icon: FileSpreadsheet, onClick: onOpenReports },
           { label: 'Settings & offline storage', sub: 'Theme, currency, offline mode & IndexedDB', icon: SlidersHorizontal, onClick: onOpenSettings },
-          { label: 'Edit name', sub: 'Update your local profile', icon: User, onClick: onEditProfile },
+          { label: 'Edit name', sub: 'Update your profile', icon: User, onClick: onEditProfile },
+          ...(onSignOut ? [{ label: 'Sign out', sub: 'End this session on this device', icon: LogOut, onClick: onSignOut }] : []),
         ].map((row) => {
           const Icon = row.icon;
           return (
@@ -3629,10 +3772,12 @@ function SettingsView({
 // FIRST-RUN PROFILE SETUP
 // ============================================================================
 
-function NameEntryScreen({ darkMode, initialName, editing, onCancel, onComplete }: {
-  darkMode: boolean; initialName: string; editing: boolean; onCancel: () => void; onComplete: (name: string) => void;
+function NameEntryScreen({ darkMode, initialName, editing, onCancel, onComplete, verifiedPhone, onSignOut }: {
+  darkMode: boolean; initialName: string; editing: boolean; onCancel: () => void; onComplete: (name: string) => void | Promise<void>; verifiedPhone?: string; onSignOut?: () => Promise<void>;
 }) {
   const [name, setName] = useState(initialName);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const btn = getBtnClasses(darkMode);
   const bg = darkMode ? 'bg-[#0B111B] text-[#F4F7FB]' : 'bg-[#F7F8FA] text-[#0F172A]';
   const card = darkMode ? 'bg-[#131D2D] border-[#223047]' : 'bg-white border-[#E2E7F0] shadow-sm';
@@ -3647,19 +3792,22 @@ function NameEntryScreen({ darkMode, initialName, editing, onCancel, onComplete 
         </div>
         <section className={`rounded-2xl border ${card} p-6 sm:p-9`}>
           {editing && <button type="button" onClick={onCancel} className={`${btn.subtleSm} mb-4`}><ChevronLeft className="w-4 h-4" /> Back</button>}
-          <h1 className="font-editorial font-semibold text-4xl tracking-tight">{editing ? 'Edit your name' : 'Welcome to SplitFlow'}</h1>
+          <h1 className="font-editorial font-semibold text-4xl tracking-tight">{editing ? 'Edit your name' : verifiedPhone ? 'What is your name?' : 'Welcome to SplitFlow'}</h1>
+          {verifiedPhone && <p className="mt-2 text-xs font-semibold text-[#0F766E]">Mobile verified · •••• {verifiedPhone.slice(-4)}</p>}
           <p className={`text-sm mt-3 leading-relaxed ${muted}`}>{editing ? 'Update the name displayed in your workspace.' : 'Enter your name to start tracking and splitting expenses.'}</p>
-          <form className="mt-7 space-y-5" onSubmit={e => { e.preventDefault(); if (name.trim()) onComplete(name.trim()); }}>
+          <form className="mt-7 space-y-5" onSubmit={async e => { e.preventDefault(); if (!name.trim() || busy) return; setBusy(true); setError(''); try { await onComplete(name.trim()); } catch (err) { setError(err instanceof Error ? err.message : 'Could not save name. Try again.'); } finally { setBusy(false); } }}>
             <div>
               <label htmlFor="profile-name" className="block text-sm font-semibold mb-2">Your name</label>
               <input id="profile-name" autoComplete="name" maxLength={80} required value={name} onChange={e => setName(e.target.value)}
                 placeholder="Enter your name" className={`w-full min-h-[52px] px-4 rounded-lg border ${border} bg-transparent text-base focus:outline-none focus:ring-2 focus:ring-[#12263A]/30`} />
             </div>
-            <button type="submit" disabled={!name.trim()} className={`w-full min-h-[50px] ${btn.primary} disabled:opacity-50 disabled:cursor-not-allowed`}>
-              {editing ? 'Save name' : 'Continue'} <ArrowRight className="w-4 h-4" />
+            {error && <p role="alert" className="text-sm text-[#C2413B]">{error}</p>}
+            <button type="submit" disabled={!name.trim() || busy} className={`w-full min-h-[50px] ${btn.primary} disabled:opacity-50 disabled:cursor-not-allowed`}>
+              {busy ? 'Saving…' : editing ? 'Save name' : 'Continue'} <ArrowRight className="w-4 h-4" />
             </button>
           </form>
-          <p className={`text-xs mt-5 text-center ${muted}`}>Your name and expenses stay on this device.</p>
+          <p className={`text-xs mt-5 text-center ${muted}`}>{verifiedPhone ? 'Your name is saved to your account. Expenses stay on this device.' : 'Your name and expenses stay on this device.'}</p>
+          {!editing && onSignOut && <button type="button" disabled={busy} onClick={() => void onSignOut().catch(err => setError(err.message || 'Could not sign out.'))} className="w-full mt-4 text-xs font-semibold text-[#526071]">Use a different number</button>}
         </section>
       </div>
     </main>
