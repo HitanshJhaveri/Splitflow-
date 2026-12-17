@@ -184,6 +184,7 @@ interface AppState {
   isOffline: boolean;
   onboardingComplete: boolean;
   authenticated: boolean;
+  profileVersion?: 1;
 }
 
 type MainTab = 'home' | 'groups' | 'balances' | 'activity' | 'profile';
@@ -195,8 +196,7 @@ type SubView =
   | { kind: 'group_detail'; groupId: string }
   | { kind: 'reports' }
   | { kind: 'settings' }
-  | { kind: 'welcome' }
-  | { kind: 'auth'; mode: 'login' | 'signup' };
+  | { kind: 'edit_profile' };
 
 // ============================================================================
 // CURRENCY & FORMATTING UTILITIES (Zero Floating-Point Drift)
@@ -377,301 +377,52 @@ async function loadStateFromIndexedDB(): Promise<AppState | null> {
 }
 
 // ============================================================================
-// REALISTIC DEMONSTRATION DATASET
+// EMPTY WORKSPACE & LEGACY DATA MIGRATION
 // ============================================================================
 
-function createInitialDemoState(): AppState {
-  const me: Person = {
-    id: 'p_me',
-    name: 'Aarav Mehta',
-    email: 'aarav.mehta@example.com',
-    initials: 'AM',
+function createInitialState(): AppState {
+  const me: Person = { id: 'p_me', name: '', email: '', initials: '', isCurrentUser: true };
+  return {
+    currentUser: me, people: [me], groups: [], inviteCodes: [], expenses: [], settlements: [], activities: [],
+    exchangeRatesToINR: { INR: 1, USD: 84.5, EUR: 91.2, GBP: 107.4 },
+    defaultCurrency: 'INR', darkMode: false, isOffline: typeof navigator !== 'undefined' && !navigator.onLine,
+    onboardingComplete: false, authenticated: false, profileVersion: 1,
+  };
+}
+
+// Remove seeded demo records from existing installations without deleting user-created entries.
+function migrateLegacyWorkspace(saved: AppState): AppState {
+  if (saved.profileVersion === 1) return saved;
+  const demoPeople = new Set(['p_rohan', 'p_ananya', 'p_kabir', 'p_meera', 'p_dev']);
+  const demoGroups = new Set(['g_goa', 'g_bandra', 'g_london']);
+  const demoInvites = new Set(['SF-GOA-7K2M', 'SF-GOA-3P9Q', 'SF-LON-48X9']);
+  const expenses = saved.expenses.filter(e => !/^exp_[1-7]$/.test(e.id));
+  const settlements = saved.settlements.filter(e => e.id !== 'st_1');
+  const referencedGroups = new Set([...expenses.map(e => e.groupId), ...settlements.map(e => e.groupId)]);
+  const groups = saved.groups.filter(g => !demoGroups.has(g.id) || referencedGroups.has(g.id));
+  const retainedGroupIds = new Set(groups.map(g => g.id));
+  const referencedPeople = new Set([
+    ...groups.flatMap(g => g.memberIds),
+    ...expenses.flatMap(e => [e.paidBy, ...e.shares.map(share => share.personId)]),
+    ...settlements.flatMap(e => [e.fromPersonId, e.toPersonId]),
+  ]);
+  const isDemoProfile = saved.currentUser.name === 'Aarav Mehta' || saved.currentUser.email === 'aarav.mehta@example.com';
+  const me = {
+    ...saved.currentUser,
+    name: isDemoProfile ? '' : saved.currentUser.name,
+    email: isDemoProfile ? '' : saved.currentUser.email,
+    initials: isDemoProfile ? '' : saved.currentUser.initials,
     isCurrentUser: true,
   };
-
-  const people: Person[] = [
-    me,
-    { id: 'p_rohan', name: 'Rohan Kulkarni', email: 'rohan.k@example.com', initials: 'RK', addedDirectly: true },
-    { id: 'p_ananya', name: 'Ananya Desai', email: 'ananya.d@example.com', initials: 'AD', addedDirectly: true },
-    { id: 'p_kabir', name: 'Kabir Shah', email: 'kabir.shah@example.com', initials: 'KS', addedDirectly: true },
-    { id: 'p_meera', name: 'Meera Nair', email: 'meera.nair@example.com', initials: 'MN', addedDirectly: true },
-    { id: 'p_dev', name: 'Devika Joshi', email: 'devika.j@example.com', initials: 'DJ', addedDirectly: false },
-  ];
-
-  const groups: Group[] = [
-    {
-      id: 'g_goa',
-      name: 'Goa Winter Retreat',
-      description: 'Assagao villa stay, coastal dinners & scooter rentals',
-      defaultCurrency: 'INR',
-      memberIds: ['p_me', 'p_rohan', 'p_ananya', 'p_kabir'],
-      createdAt: '2026-12-01T10:00:00+05:30',
-    },
-    {
-      id: 'g_bandra',
-      name: 'Bandra Flat 402',
-      description: 'Monthly electricity, fiber & household essentials',
-      defaultCurrency: 'INR',
-      memberIds: ['p_me', 'p_rohan', 'p_meera'],
-      createdAt: '2026-10-15T09:00:00+05:30',
-    },
-    {
-      id: 'g_london',
-      name: 'London Design Week',
-      description: 'Shoreditch apartment, rail passes & studio meals',
-      defaultCurrency: 'GBP',
-      memberIds: ['p_me', 'p_ananya', 'p_dev'],
-      createdAt: '2026-11-10T14:30:00+05:30',
-    },
-  ];
-
-  const inviteCodes: InviteCode[] = [
-    {
-      code: 'SF-GOA-7K2M',
-      groupId: 'g_goa',
-      createdAt: '2026-12-02T11:00:00+05:30',
-      expired: false,
-    },
-    {
-      code: 'SF-GOA-3P9Q',
-      groupId: 'g_goa',
-      createdAt: '2026-12-01T10:05:00+05:30',
-      redeemedBy: 'Kabir Shah',
-      redeemedAt: '2026-12-01T10:42:00+05:30',
-      expired: true,
-    },
-    {
-      code: 'SF-LON-48X9',
-      groupId: 'g_london',
-      createdAt: '2026-11-11T16:00:00+05:30',
-      expired: false,
-    },
-  ];
-
-  const expenses: Expense[] = [
-    {
-      id: 'exp_1',
-      clientMutationId: 'mut_exp_1',
-      type: 'group',
-      groupId: 'g_goa',
-      description: 'Assagao Villa Deposit (3 nights)',
-      amountMinor: 3600000,
-      currency: 'INR',
-      dateTime: '2026-12-12T14:20:00+05:30',
-      category: 'Travel',
-      paidBy: 'p_me',
-      splitMethod: 'equal_all',
-      shares: splitEquallyMinor(3600000, ['p_me', 'p_rohan', 'p_ananya', 'p_kabir']),
-      notes: 'Paid 50% advance via bank transfer',
-      syncStatus: 'synced',
-      updatedAt: '2026-12-12T14:20:00+05:30',
-    },
-    {
-      id: 'exp_2',
-      clientMutationId: 'mut_exp_2',
-      type: 'group',
-      groupId: 'g_goa',
-      description: 'Dinner at Gunpowder, Assagao',
-      amountMinor: 642000,
-      currency: 'INR',
-      dateTime: '2026-12-13T21:45:00+05:30',
-      category: 'Dining',
-      paidBy: 'p_ananya',
-      splitMethod: 'equal_all',
-      shares: splitEquallyMinor(642000, ['p_me', 'p_rohan', 'p_ananya', 'p_kabir']),
-      notes: 'Includes service charge',
-      syncStatus: 'synced',
-      updatedAt: '2026-12-13T21:45:00+05:30',
-    },
-    {
-      id: 'exp_3',
-      clientMutationId: 'mut_exp_3',
-      type: 'group',
-      groupId: 'g_bandra',
-      description: 'Electricity & Fiber Broadband',
-      amountMinor: 549000,
-      currency: 'INR',
-      dateTime: '2026-12-10T11:15:00+05:30',
-      category: 'Utilities',
-      paidBy: 'p_meera',
-      splitMethod: 'equal_all',
-      shares: splitEquallyMinor(549000, ['p_me', 'p_rohan', 'p_meera']),
-      notes: 'December billing cycle',
-      syncStatus: 'synced',
-      updatedAt: '2026-12-10T11:15:00+05:30',
-    },
-    {
-      id: 'exp_4',
-      clientMutationId: 'mut_exp_4',
-      type: 'individual',
-      description: 'Blue Tokai coffee & sourdough',
-      amountMinor: 118000,
-      currency: 'INR',
-      dateTime: '2026-12-14T10:30:00+05:30',
-      category: 'Dining',
-      paidBy: 'p_me',
-      splitMethod: 'one_on_one',
-      shares: splitEquallyMinor(118000, ['p_me', 'p_kabir']),
-      notes: 'Morning catch-up in Pali Hill',
-      syncStatus: 'synced',
-      updatedAt: '2026-12-14T10:30:00+05:30',
-    },
-    {
-      id: 'exp_5',
-      clientMutationId: 'mut_exp_5',
-      type: 'individual',
-      description: 'NCPA Jazz Evening tickets',
-      amountMinor: 480000,
-      currency: 'INR',
-      dateTime: '2026-12-11T19:00:00+05:30',
-      category: 'Entertainment',
-      paidBy: 'p_rohan',
-      splitMethod: 'full_to_other',
-      shares: [{ personId: 'p_me', shareMinor: 480000 }],
-      notes: 'Two guest passes booked by Rohan',
-      syncStatus: 'synced',
-      updatedAt: '2026-12-11T19:00:00+05:30',
-    },
-    {
-      id: 'exp_6',
-      clientMutationId: 'mut_exp_6',
-      type: 'group',
-      groupId: 'g_london',
-      description: 'Heathrow Express & Oyster cards',
-      amountMinor: 14400,
-      currency: 'GBP',
-      dateTime: '2026-11-18T16:10:00+05:30',
-      category: 'Travel',
-      paidBy: 'p_me',
-      splitMethod: 'equal_all',
-      shares: splitEquallyMinor(14400, ['p_me', 'p_ananya', 'p_dev']),
-      syncStatus: 'synced',
-      updatedAt: '2026-11-18T16:10:00+05:30',
-    },
-    {
-      id: 'exp_7',
-      clientMutationId: 'mut_exp_7',
-      type: 'individual',
-      description: 'Figma & Linear annual seats',
-      amountMinor: 9600,
-      currency: 'USD',
-      dateTime: '2026-12-08T15:00:00+05:30',
-      category: 'Other',
-      paidBy: 'p_me',
-      splitMethod: 'one_on_one',
-      shares: splitEquallyMinor(9600, ['p_me', 'p_kabir']),
-      notes: 'Shared studio workspace tools',
-      syncStatus: 'synced',
-      updatedAt: '2026-12-08T15:00:00+05:30',
-    },
-  ];
-
-  const settlements: Settlement[] = [
-    {
-      id: 'st_1',
-      clientMutationId: 'mut_st_1',
-      fromPersonId: 'p_kabir',
-      toPersonId: 'p_me',
-      amountMinor: 450000,
-      currency: 'INR',
-      groupId: 'g_goa',
-      dateTime: '2026-12-14T18:05:00+05:30',
-      methodNote: 'Bank transfer (NEFT)',
-      notes: 'Partial settlement for Goa villa',
-      confirmed: false,
-      syncStatus: 'synced',
-    },
-  ];
-
-  const activities: ActivityItem[] = [
-    {
-      id: 'act_1',
-      type: 'settlement_recorded',
-      title: 'Kabir Shah logged a partial settlement',
-      subtitle: 'Goa Winter Retreat · Waiting for your confirmation',
-      amountMinor: 450000,
-      currency: 'INR',
-      timestamp: '2026-12-14T18:05:00+05:30',
-      syncStatus: 'synced',
-      relatedId: 'st_1',
-    },
-    {
-      id: 'act_2',
-      type: 'expense_created',
-      title: 'You added Blue Tokai coffee & sourdough',
-      subtitle: '1-on-1 with Kabir Shah · Split equally',
-      amountMinor: 118000,
-      currency: 'INR',
-      timestamp: '2026-12-14T10:30:00+05:30',
-      syncStatus: 'synced',
-      relatedId: 'exp_4',
-      category: 'Dining',
-    },
-    {
-      id: 'act_3',
-      type: 'expense_created',
-      title: 'Ananya Desai added Dinner at Gunpowder',
-      subtitle: 'Goa Winter Retreat · Split 4 ways',
-      amountMinor: 642000,
-      currency: 'INR',
-      timestamp: '2026-12-13T21:45:00+05:30',
-      syncStatus: 'synced',
-      relatedId: 'exp_2',
-      category: 'Dining',
-    },
-    {
-      id: 'act_4',
-      type: 'expense_created',
-      title: 'You added Assagao Villa Deposit (3 nights)',
-      subtitle: 'Goa Winter Retreat · Split 4 ways',
-      amountMinor: 3600000,
-      currency: 'INR',
-      timestamp: '2026-12-12T14:20:00+05:30',
-      syncStatus: 'synced',
-      relatedId: 'exp_1',
-      category: 'Travel',
-    },
-    {
-      id: 'act_5',
-      type: 'expense_created',
-      title: 'Rohan Kulkarni added NCPA Jazz Evening tickets',
-      subtitle: '1-on-1 · Full amount assigned to you',
-      amountMinor: 480000,
-      currency: 'INR',
-      timestamp: '2026-12-11T19:00:00+05:30',
-      syncStatus: 'synced',
-      relatedId: 'exp_5',
-      category: 'Entertainment',
-    },
-    {
-      id: 'act_6',
-      type: 'invite_redeemed',
-      title: 'Kabir Shah joined Goa Winter Retreat',
-      subtitle: 'Single-use code SF-GOA-3P9Q redeemed & expired',
-      timestamp: '2026-12-01T10:42:00+05:30',
-      syncStatus: 'synced',
-    },
-  ];
-
+  const people = [me, ...saved.people.filter(p => p.id !== me.id && (!demoPeople.has(p.id) || referencedPeople.has(p.id)))];
+  const activities = saved.activities.filter(a => !/^act_[1-6]$/.test(a.id)
+    && (!a.relatedId || (!/^exp_[1-7]$/.test(a.relatedId) && a.relatedId !== 'st_1'
+      && (!demoGroups.has(a.relatedId) || retainedGroupIds.has(a.relatedId))
+      && (!demoPeople.has(a.relatedId) || referencedPeople.has(a.relatedId)))));
   return {
-    currentUser: me,
-    people,
-    groups,
-    inviteCodes,
-    expenses,
-    settlements,
-    activities,
-    exchangeRatesToINR: {
-      INR: 1,
-      USD: 84.5,
-      EUR: 91.2,
-      GBP: 107.4,
-    },
-    defaultCurrency: 'INR',
-    darkMode: false,
-    isOffline: false,
-    onboardingComplete: true,
-    authenticated: true,
+    ...saved, currentUser: me, people, groups, expenses, settlements, activities,
+    inviteCodes: saved.inviteCodes.filter(c => !demoInvites.has(c.code) && retainedGroupIds.has(c.groupId)),
+    onboardingComplete: false, authenticated: false, profileVersion: 1,
   };
 }
 
@@ -751,7 +502,7 @@ function Avatar({
 // ============================================================================
 
 export default function App() {
-  const [state, setState] = useState<AppState>(() => createInitialDemoState());
+  const [state, setState] = useState<AppState>(() => createInitialState());
   const [storageReady, setStorageReady] = useState(false);
   const [activeTab, setActiveTab] = useState<MainTab>('home');
   const [subView, setSubView] = useState<SubView>({ kind: 'none' });
@@ -834,7 +585,7 @@ export default function App() {
     loadStateFromIndexedDB().then((saved) => {
       if (!active) return;
       if (saved && saved.currentUser && Array.isArray(saved.expenses)) {
-        setState(saved);
+        setState(migrateLegacyWorkspace(saved));
         setSelectedCurrency(saved.defaultCurrency || 'INR');
       }
       setStorageReady(true);
@@ -1243,7 +994,7 @@ export default function App() {
       if (!found) {
         return {
           ok: false,
-          message: 'Code not recognized. Try active demo code SF-LON-48X9 or SF-GOA-7K2M.',
+          message: 'Code not recognized on this device.',
         };
       }
       if (found.expired) {
@@ -1376,8 +1127,14 @@ export default function App() {
   );
 
   const openAddExpense = (prefill?: typeof expensePrefill) => {
+    if (!state.groups.length && !state.people.some(p => p.id !== state.currentUser.id)) {
+      setSubView({ kind: 'people' });
+      setAddPersonModalOpen(true);
+      showToast('Add a person to split your first expense.');
+      return;
+    }
     setEditingExpense(null);
-    setExpensePrefill(prefill || {});
+    setExpensePrefill(!prefill?.type && state.groups.length && state.people.length === 1 ? { ...prefill, type: 'group', groupId: state.groups[0].id } : prefill || {});
     setExpenseModalOpen(true);
   };
 
@@ -1412,69 +1169,30 @@ export default function App() {
   const receivableText = dk ? 'text-[#34D399]' : 'text-[#0F766E]';
   const payableText = dk ? 'text-[#F87171]' : 'text-[#C2413B]';
 
-  if (subView.kind === 'welcome') {
-    return (
-      <WelcomeScreen
-        darkMode={dk}
-        onContinueDemo={() => setSubView({ kind: 'none' })}
-        onOpenAuth={(mode) => setSubView({ kind: 'auth', mode })}
-      />
-    );
+  if (!storageReady) {
+    return <div className={`min-h-screen grid place-items-center ${bgPage}`} role="status">Loading SplitFlow…</div>;
   }
 
-  if (subView.kind === 'auth') {
+  if (!state.onboardingComplete || !state.currentUser.name.trim() || subView.kind === 'edit_profile') {
+    const editing = state.onboardingComplete && subView.kind === 'edit_profile';
     return (
-      <AuthScreen
-        mode={subView.mode}
+      <NameEntryScreen
         darkMode={dk}
-        isOffline={state.isOffline}
-        inviteCodes={state.inviteCodes}
-        onSwitchMode={(mode) => setSubView({ kind: 'auth', mode })}
-        onBack={() => setSubView({ kind: 'welcome' })}
-        onRedeemAndRegister={(code, name, email) => {
-          const res = handleRedeemInvite(code);
-          if (!res.ok) return res;
-          setState((prev) => ({
-            ...prev,
-            authenticated: true,
-            currentUser: {
-              ...prev.currentUser,
-              name: name || prev.currentUser.name,
-              email: email || prev.currentUser.email,
-              initials: (name || prev.currentUser.name)
-                .split(/\s+/)
-                .map((w) => w[0])
-                .join('')
-                .toUpperCase()
-                .slice(0, 2),
-            },
-          }));
-          return { ok: true, message: 'Account created and invite redeemed.' };
-        }}
-        onComplete={(name, email) => {
-          setState((prev) => ({
-            ...prev,
-            authenticated: true,
-            currentUser: {
-              ...prev.currentUser,
-              name: name || prev.currentUser.name,
-              email: email || prev.currentUser.email,
-              initials: (name || prev.currentUser.name)
-                .split(/\s+/)
-                .map((w) => w[0])
-                .join('')
-                .toUpperCase()
-                .slice(0, 2),
-            },
-            people: prev.people.map((p) =>
-              p.id === prev.currentUser.id
-                ? { ...p, name: name || p.name, email: email || p.email }
-                : p
-            ),
-          }));
+        initialName={state.currentUser.name}
+        editing={editing}
+        onCancel={() => setSubView({ kind: 'none' })}
+        onComplete={(name) => {
+          const cleanName = name.trim();
+          if (!cleanName) return;
+          setState(prev => {
+            const me = { ...prev.currentUser, name: cleanName, initials: cleanName.split(/\s+/).map(w => w[0]).join('').toUpperCase().slice(0, 2) };
+            return {
+              ...prev, currentUser: me, people: [me, ...prev.people.filter(p => p.id !== me.id)],
+              onboardingComplete: true, authenticated: false, profileVersion: 1,
+            };
+          });
           setSubView({ kind: 'none' });
-          setActiveTab('home');
-          showToast('Signed into your workspace.');
+          setActiveTab(editing ? 'profile' : 'home');
         }}
       />
     );
@@ -1802,14 +1520,6 @@ export default function App() {
                 setSelectedCurrency(cur);
                 showToast(`Default currency updated to ${cur}.`);
               }}
-              onResetDemo={() => {
-                const fresh = createInitialDemoState();
-                setState(fresh);
-                setSelectedCurrency(fresh.defaultCurrency);
-                showToast('Demo workspace restored.');
-              }}
-              onOpenWelcome={() => setSubView({ kind: 'welcome' })}
-              onOpenAuth={() => setSubView({ kind: 'auth', mode: 'login' })}
             />
           )}
 
@@ -1864,8 +1574,7 @@ export default function App() {
               onOpenReports={() => setSubView({ kind: 'reports' })}
               onOpenSettings={() => setSubView({ kind: 'settings' })}
               onOpenPeople={() => setSubView({ kind: 'people' })}
-              onOpenWelcome={() => setSubView({ kind: 'welcome' })}
-              onOpenAuth={() => setSubView({ kind: 'auth', mode: 'login' })}
+              onEditProfile={() => setSubView({ kind: 'edit_profile' })}
             />
           )}
         </main>
@@ -2171,6 +1880,7 @@ function HomeView({
           </button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          {state.groups.length === 0 && <button type="button" onClick={onOpenGroups} className={`rounded-xl border ${bgCard} p-5 text-left text-sm`}><Plus className="w-4 h-4 inline mr-2" />Create your first group</button>}
           {state.groups.slice(0, 3).map((g) => {
             const gBalMap = computePersonBalances(
               state.currentUser.id,
@@ -2231,6 +1941,7 @@ function HomeView({
           </button>
         </div>
         <div className={`rounded-xl border ${bgCard} divide-y ${borderHairline} overflow-hidden`}>
+          {otherPeople.length === 0 && <button type="button" onClick={onOpenPeople} className="p-5 w-full text-left text-sm"><UserPlus className="w-4 h-4 inline mr-2" />Add your first person</button>}
           {otherPeople.slice(0, 4).map((person) => {
             const bal = overallBalances[person.id] || 0;
             return (
@@ -2411,7 +2122,7 @@ function GroupsView({
         {filtered.length === 0 ? (
           <div className={`rounded-xl border ${bgCard} p-10 text-center`}>
             <Users className={`w-7 h-7 mx-auto mb-2.5 ${textMuted}`} />
-            <p className="font-semibold text-sm">No groups match your search</p>
+            <p className="font-semibold text-sm">{state.groups.length ? 'No groups match your search' : 'No groups yet'}</p>
             <p className={`text-xs mt-1 mb-4 ${textMuted}`}>
               Start a new shared ledger or join one with a single-use invite code.
             </p>
@@ -3145,6 +2856,7 @@ function PeopleView({
       </div>
 
       <div className={`rounded-xl border ${bgCard} divide-y ${borderHairline} overflow-hidden`}>
+        {others.length === 0 && <div className={`p-6 text-center text-sm ${textMuted}`}>No people added yet.</div>}
         {others.map((p) => {
           const bal = overallBalances[p.id] || 0;
           return (
@@ -3734,16 +3446,14 @@ function ProfileView({
   onOpenReports,
   onOpenSettings,
   onOpenPeople,
-  onOpenWelcome,
-  onOpenAuth,
+  onEditProfile,
 }: {
   state: AppState;
   pendingSyncCount: number;
   onOpenReports: () => void;
   onOpenSettings: () => void;
   onOpenPeople: () => void;
-  onOpenWelcome: () => void;
-  onOpenAuth: () => void;
+  onEditProfile: () => void;
 }) {
   const dk = state.darkMode;
   const bgCard = dk
@@ -3758,10 +3468,10 @@ function ProfileView({
         <Avatar initials={state.currentUser.initials} darkMode={dk} highlight size="lg" />
         <div>
           <h2 className="font-editorial font-semibold text-2xl">{state.currentUser.name}</h2>
-          <p className={`text-sm ${textMuted}`}>{state.currentUser.email}</p>
+          {state.currentUser.email && <p className={`text-sm ${textMuted}`}>{state.currentUser.email}</p>}
           <p className={`text-xs mt-1 font-medium ${textMuted}`}>
             Default currency: {state.defaultCurrency} ·{' '}
-            {pendingSyncCount === 0 ? 'All local records synced' : `${pendingSyncCount} queued offline`}
+            {pendingSyncCount === 0 ? 'All records saved locally' : `${pendingSyncCount} queued offline`}
           </p>
         </div>
       </div>
@@ -3776,9 +3486,9 @@ function ProfileView({
             className={`w-5 h-5 shrink-0 mt-0.5 ${dk ? 'text-[#34D399]' : 'text-[#12263A]'}`}
           />
           <div>
-            <p className="text-sm font-semibold">Local Prototype Mode (Phases 1–3)</p>
+            <p className="text-sm font-semibold">Local storage</p>
             <p className={`text-xs mt-1 leading-relaxed ${textMuted}`}>
-              All calculations, six split methods, debt simplification, invite expiration, reports, and IndexedDB offline storage run locally in your browser. Live Supabase authentication and multi-device PostgreSQL sync connect in Phase 4.
+              Your profile and expenses are stored on this device. They work offline, but are not synced to other devices.
             </p>
           </div>
         </div>
@@ -3789,8 +3499,7 @@ function ProfileView({
           { label: 'People & 1-on-1 contacts', sub: `${state.people.length - 1} active connections`, icon: Users, onClick: onOpenPeople },
           { label: 'Reports & exports', sub: 'Category breakdown, exchange rates, CSV & PDF', icon: FileSpreadsheet, onClick: onOpenReports },
           { label: 'Settings & offline storage', sub: 'Theme, currency, offline mode & IndexedDB', icon: SlidersHorizontal, onClick: onOpenSettings },
-          { label: 'Welcome & onboarding', sub: 'Preview the first-run introduction screen', icon: Sparkles, onClick: onOpenWelcome },
-          { label: 'Sign in & account creation', sub: 'Preview the authentication screen', icon: LogOut, onClick: onOpenAuth },
+          { label: 'Edit name', sub: 'Update your local profile', icon: User, onClick: onEditProfile },
         ].map((row) => {
           const Icon = row.icon;
           return (
@@ -3833,9 +3542,6 @@ function SettingsView({
   onToggleOffline,
   onSyncNow,
   onChangeDefaultCurrency,
-  onResetDemo,
-  onOpenWelcome,
-  onOpenAuth,
 }: {
   state: AppState;
   pendingSyncCount: number;
@@ -3843,9 +3549,6 @@ function SettingsView({
   onToggleOffline: () => void;
   onSyncNow: () => void;
   onChangeDefaultCurrency: (c: CurrencyCode) => void;
-  onResetDemo: () => void;
-  onOpenWelcome: () => void;
-  onOpenAuth: () => void;
 }) {
   const dk = state.darkMode;
   const btn = getBtnClasses(dk);
@@ -3917,300 +3620,49 @@ function SettingsView({
           </div>
         </div>
 
-        <div className="p-5 flex items-center justify-between gap-4">
-          <div>
-            <p className="text-sm font-semibold">Reset sample data</p>
-            <p className={`text-xs mt-0.5 ${textMuted}`}>Restore the original demo groups, people, and expenses.</p>
-          </div>
-          <button type="button" onClick={onResetDemo} className={btn.subtleSm}>
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset demo
-          </button>
-        </div>
-
-        <div className="p-5 flex items-center justify-between gap-4">
-          <div>
-            <p className="text-sm font-semibold">Onboarding & sign-in previews</p>
-            <p className={`text-xs mt-0.5 ${textMuted}`}>Inspect the Welcome and Authentication flows.</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={onOpenWelcome} className={btn.subtleSm}>
-              Welcome
-            </button>
-            <button type="button" onClick={onOpenAuth} className={btn.subtleSm}>
-              Sign in
-            </button>
-          </div>
-        </div>
       </div>
     </div>
   );
 }
 
 // ============================================================================
-// SCREENS 9 & 10: WELCOME & AUTH
+// FIRST-RUN PROFILE SETUP
 // ============================================================================
 
-function WelcomeScreen({
-  darkMode,
-  onContinueDemo,
-  onOpenAuth,
-}: {
-  darkMode: boolean;
-  onContinueDemo: () => void;
-  onOpenAuth: (mode: 'login' | 'signup') => void;
+function NameEntryScreen({ darkMode, initialName, editing, onCancel, onComplete }: {
+  darkMode: boolean; initialName: string; editing: boolean; onCancel: () => void; onComplete: (name: string) => void;
 }) {
+  const [name, setName] = useState(initialName);
   const btn = getBtnClasses(darkMode);
-  const bg = darkMode ? 'bg-[#0B111B] text-[#F4F7FB]' : 'bg-[#F7F8FA] text-[#0F172A]';
-  const muted = darkMode ? 'text-[#94A3B8]' : 'text-[#526071]';
-  const border = darkMode ? 'border-[#212F45]' : 'border-[#E2E7F0]';
-
-  return (
-    <div className={`min-h-screen ${bg} flex flex-col justify-between px-6 py-10 sm:px-12`}>
-      <div className="max-w-2xl mx-auto w-full flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-[#12263A] flex items-center justify-center text-[#F7F8FA] font-editorial font-semibold text-lg">
-            S
-          </div>
-          <span className="font-editorial font-semibold text-xl tracking-tight">SplitFlow</span>
-        </div>
-        <button type="button" onClick={onContinueDemo} className={btn.subtleSm}>
-          Back to workspace
-        </button>
-      </div>
-
-      <div className="max-w-2xl mx-auto w-full my-12 space-y-6">
-        <h1 className="font-editorial font-semibold text-4xl sm:text-6xl tracking-tight leading-[1.06]">
-          Shared expenses, settled without friction.
-        </h1>
-        <p className={`text-base sm:text-lg leading-relaxed max-w-xl ${muted}`}>
-          Track group trips, household bills, and 1-on-1 IOUs with exact integer accounting, smart debt simplification, and full offline reliability.
-        </p>
-
-        <div className={`grid grid-cols-1 sm:grid-cols-3 gap-5 pt-6 border-t ${border}`}>
-          <div>
-            <p className="font-semibold text-sm">Six ways to split</p>
-            <p className={`text-xs mt-1 leading-relaxed ${muted}`}>
-              Equal, selected members, 1-on-1, exact amounts, percentages, or full assignment.
-            </p>
-          </div>
-          <div>
-            <p className="font-semibold text-sm">Works offline</p>
-            <p className={`text-xs mt-1 leading-relaxed ${muted}`}>
-              Record expenses on flights or road trips in IndexedDB and sync automatically.
-            </p>
-          </div>
-          <div>
-            <p className="font-semibold text-sm">Zero daily caps</p>
-            <p className={`text-xs mt-1 leading-relaxed ${muted}`}>
-              Unlimited entries, multi-currency ledgers, and clean Excel or PDF exports.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-col sm:flex-row gap-3 pt-4">
-          <button type="button" onClick={() => onOpenAuth('signup')} className={btn.primary}>
-            Join with invite code
-          </button>
-          <button type="button" onClick={onContinueDemo} className={btn.secondary}>
-            Explore interactive demo
-          </button>
-        </div>
-      </div>
-
-      <div className="max-w-2xl mx-auto w-full text-xs flex items-center justify-between">
-        <span className={muted}>Local Prototype · Phases 1–3</span>
-        <button
-          type="button"
-          onClick={() => onOpenAuth('login')}
-          className="font-semibold text-[#12263A] dark:text-[#34D399] hover:underline cursor-pointer"
-        >
-          Already have an account? Sign in
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function AuthScreen({
-  mode,
-  darkMode,
-  isOffline,
-  inviteCodes,
-  onSwitchMode,
-  onBack,
-  onRedeemAndRegister,
-  onComplete,
-}: {
-  mode: 'login' | 'signup';
-  darkMode: boolean;
-  isOffline: boolean;
-  inviteCodes: InviteCode[];
-  onSwitchMode: (m: 'login' | 'signup') => void;
-  onBack: () => void;
-  onRedeemAndRegister: (code: string, name: string, email: string) => { ok: boolean; message: string };
-  onComplete: (name: string, email: string) => void;
-}) {
-  const btn = getBtnClasses(darkMode);
-  const [inviteCode, setInviteCode] = useState('');
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState(mode === 'login' ? 'aarav.mehta@example.com' : '');
-  const [password, setPassword] = useState(mode === 'login' ? '••••••••••••' : '');
-  const [error, setError] = useState('');
-
-  const activeDemoCode = inviteCodes.find((c) => !c.expired)?.code || 'SF-LON-48X9';
-
   const bg = darkMode ? 'bg-[#0B111B] text-[#F4F7FB]' : 'bg-[#F7F8FA] text-[#0F172A]';
   const card = darkMode ? 'bg-[#131D2D] border-[#223047]' : 'bg-white border-[#E2E7F0] shadow-sm';
   const muted = darkMode ? 'text-[#94A3B8]' : 'text-[#526071]';
   const border = darkMode ? 'border-[#212F45]' : 'border-[#CBD5E1]';
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isOffline) {
-      setError('An internet connection is required for private sign-in and invite redemption.');
-      return;
-    }
-    if (!email.includes('@')) {
-      setError('Enter a valid email address.');
-      return;
-    }
-    if (mode === 'signup') {
-      if (!inviteCode.trim()) {
-        setError('A valid single-use invitation code is required to join.');
-        return;
-      }
-      if (!name.trim()) {
-        setError('Enter your full name.');
-        return;
-      }
-      const res = onRedeemAndRegister(inviteCode.trim(), name.trim(), email.trim());
-      if (!res.ok) {
-        setError(res.message);
-        return;
-      }
-      setError('');
-      return;
-    }
-    setError('');
-    onComplete(name.trim(), email.trim());
-  };
-
   return (
-    <div className={`min-h-screen ${bg} flex flex-col justify-center px-4 py-10`}>
-      <div className={`max-w-md mx-auto w-full rounded-xl border ${card} p-7 sm:p-8`}>
-        <button type="button" onClick={onBack} className={`${btn.subtleSm} mb-6`}>
-          <ChevronLeft className="w-3.5 h-3.5" /> Back
-        </button>
-
-        <div className={`inline-flex p-1 rounded-lg w-full mb-6 ${darkMode ? 'bg-[#0B111B]' : 'bg-[#EEF1F6]'}`}>
-          <button
-            type="button"
-            onClick={() => {
-              setError('');
-              onSwitchMode('login');
-            }}
-            className={`flex-1 min-h-[38px] rounded-md text-xs font-semibold cursor-pointer transition-colors duration-150 ${
-              mode === 'login'
-                ? darkMode
-                  ? 'bg-[#1E2E45] text-[#F4F7FB] shadow-sm'
-                  : 'bg-white text-[#12263A] shadow-sm'
-                : muted
-            }`}
-          >
-            Member sign in
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setError('');
-              onSwitchMode('signup');
-            }}
-            className={`flex-1 min-h-[38px] rounded-md text-xs font-semibold cursor-pointer transition-colors duration-150 ${
-              mode === 'signup'
-                ? darkMode
-                  ? 'bg-[#1E2E45] text-[#F4F7FB] shadow-sm'
-                  : 'bg-white text-[#12263A] shadow-sm'
-                : muted
-            }`}
-          >
-            Join with invite code
-          </button>
+    <main className={`min-h-screen ${bg} flex items-center justify-center px-5 py-10`}>
+      <div className="w-full max-w-md">
+        <div className="flex items-center justify-center gap-3 mb-9">
+          <span className="w-10 h-10 rounded-xl bg-[#12263A] text-white grid place-items-center font-editorial text-2xl">S</span>
+          <span className="font-editorial font-semibold text-2xl">SplitFlow</span>
         </div>
-
-        <h1 className="font-editorial font-semibold text-3xl tracking-tight">
-          {mode === 'login' ? 'Private member sign in' : 'Redeem your invite'}
-        </h1>
-        <p className={`text-xs mt-1.5 leading-relaxed ${muted}`}>
-          {mode === 'login'
-            ? 'Public sign-ups are disabled. Sign in with your invited member account.'
-            : `Enter your single-use code to create an account. Active demo code: ${activeDemoCode}.`}
-        </p>
-
-        {isOffline && (
-          <div className="mt-4 p-3 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-[#C2413B] text-xs flex items-center gap-2">
-            <WifiOff className="w-4 h-4 shrink-0" />
-            <span>You are currently offline. Reconnect to sign in or redeem a code.</span>
-          </div>
-        )}
-
-        {error && <p className="mt-4 text-xs text-[#C2413B] font-semibold">{error}</p>}
-
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-          {mode === 'signup' && (
-            <>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Single-use invite code</label>
-                <input
-                  type="text"
-                  required
-                  placeholder={`e.g. ${activeDemoCode}`}
-                  value={inviteCode}
-                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                  className={`w-full min-h-[44px] px-3.5 rounded-lg border ${border} bg-transparent text-sm tracking-wider uppercase font-semibold focus:outline-none focus:border-[#12263A]`}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold mb-1.5">Full name</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Your full name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className={`w-full min-h-[44px] px-3.5 rounded-lg border ${border} bg-transparent text-sm focus:outline-none focus:border-[#12263A]`}
-                />
-              </div>
-            </>
-          )}
-          <div>
-            <label className="block text-xs font-semibold mb-1.5">Email address</label>
-            <input
-              type="email"
-              required
-              placeholder="name@example.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className={`w-full min-h-[44px] px-3.5 rounded-lg border ${border} bg-transparent text-sm focus:outline-none focus:border-[#12263A]`}
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold mb-1.5">Password</label>
-            <input
-              type="password"
-              required
-              placeholder="Minimum 8 characters"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className={`w-full min-h-[44px] px-3.5 rounded-lg border ${border} bg-transparent text-sm focus:outline-none focus:border-[#12263A]`}
-            />
-          </div>
-          <button type="submit" className={`w-full ${btn.primary}`}>
-            {mode === 'login' ? 'Sign in' : 'Verify invite & create account'}
-          </button>
-        </form>
+        <section className={`rounded-2xl border ${card} p-6 sm:p-9`}>
+          {editing && <button type="button" onClick={onCancel} className={`${btn.subtleSm} mb-4`}><ChevronLeft className="w-4 h-4" /> Back</button>}
+          <h1 className="font-editorial font-semibold text-4xl tracking-tight">{editing ? 'Edit your name' : 'Welcome to SplitFlow'}</h1>
+          <p className={`text-sm mt-3 leading-relaxed ${muted}`}>{editing ? 'Update the name displayed in your workspace.' : 'Enter your name to start tracking and splitting expenses.'}</p>
+          <form className="mt-7 space-y-5" onSubmit={e => { e.preventDefault(); if (name.trim()) onComplete(name.trim()); }}>
+            <div>
+              <label htmlFor="profile-name" className="block text-sm font-semibold mb-2">Your name</label>
+              <input id="profile-name" autoComplete="name" maxLength={80} required value={name} onChange={e => setName(e.target.value)}
+                placeholder="Enter your name" className={`w-full min-h-[52px] px-4 rounded-lg border ${border} bg-transparent text-base focus:outline-none focus:ring-2 focus:ring-[#12263A]/30`} />
+            </div>
+            <button type="submit" disabled={!name.trim()} className={`w-full min-h-[50px] ${btn.primary} disabled:opacity-50 disabled:cursor-not-allowed`}>
+              {editing ? 'Save name' : 'Continue'} <ArrowRight className="w-4 h-4" />
+            </button>
+          </form>
+          <p className={`text-xs mt-5 text-center ${muted}`}>Your name and expenses stay on this device.</p>
+        </section>
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -4248,7 +3700,7 @@ function ExpenseModal({
   const borderHairline = dk ? 'border-[#212F45]' : 'border-[#CBD5E1]';
 
   const defaultOtherPerson =
-    prefill.personId || state.people.find((p) => !p.isCurrentUser)?.id || state.currentUser.id;
+    prefill.personId || state.people.find((p) => !p.isCurrentUser)?.id || '';
 
   const [type, setType] = useState<'group' | 'individual'>(
     editingExpense?.type || prefill.type || (prefill.groupId ? 'group' : 'individual')
@@ -4291,7 +3743,7 @@ function ExpenseModal({
       return ids.map((id) => state.people.find((p) => p.id === id)).filter(Boolean) as Person[];
     }
     const other = state.people.find((p) => p.id === counterpartyId);
-    return other ? [state.currentUser, other] : [state.currentUser];
+    return other && other.id !== state.currentUser.id ? [state.currentUser, other] : [state.currentUser];
   }, [type, groupId, counterpartyId, state.groups, state.people, state.currentUser]);
 
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
@@ -4340,6 +3792,8 @@ function ExpenseModal({
   const totalMinor = parseMajorToMinor(amountStr);
 
   const computedShares: { shares: ExpenseShare[]; valid: boolean; reason?: string } = useMemo(() => {
+    if (type === 'group' && !state.groups.some(g => g.id === groupId)) return { shares: [], valid: false, reason: 'Create a group first.' };
+    if (type === 'individual' && !counterpartyId) return { shares: [], valid: false, reason: 'Add a person first.' };
     if (totalMinor <= 0) return { shares: [], valid: false, reason: 'Enter an amount above 0.' };
 
     const allIds = eligiblePeople.map((p) => p.id);
@@ -4401,7 +3855,7 @@ function ExpenseModal({
       return { shares: splitByPercentageMinor(totalMinor, entries), valid: true };
     }
     return { shares: [], valid: false };
-  }, [totalMinor, eligiblePeople, splitMethod, selectedIds, fullAssigneeId, paidBy, customAmounts, percentages, currency]);
+  }, [totalMinor, eligiblePeople, splitMethod, selectedIds, fullAssigneeId, paidBy, customAmounts, percentages, currency, type, state.groups, groupId, counterpartyId]);
 
   const handleReceiptChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -4511,6 +3965,7 @@ function ExpenseModal({
                 }}
                 className={`w-full min-h-[44px] px-3.5 rounded-lg border ${borderHairline} bg-transparent text-sm`}
               >
+                {state.groups.length === 0 && <option value="">No groups yet</option>}
                 {state.groups.map((g) => (
                   <option key={g.id} value={g.id} className="text-[#0F172A]">
                     {g.name} ({g.defaultCurrency})
@@ -4526,6 +3981,7 @@ function ExpenseModal({
                 onChange={(e) => setCounterpartyId(e.target.value)}
                 className={`w-full min-h-[44px] px-3.5 rounded-lg border ${borderHairline} bg-transparent text-sm`}
               >
+                {state.people.length === 1 && <option value="">No people added yet</option>}
                 {state.people
                   .filter((p) => !p.isCurrentUser)
                   .map((p) => (
@@ -5030,15 +4486,14 @@ function GroupModal({
             className="p-6 space-y-4"
           >
             <p className={`text-xs leading-relaxed ${textMuted}`}>
-              Each invite code works once and expires immediately after you join. Try demo code{' '}
-              <code className="font-semibold">SF-LON-48X9</code>.
+              Enter an invite code generated in this local workspace.
             </p>
             <div>
               <label className="block text-xs font-semibold mb-1.5">Invitation code</label>
               <input
                 type="text"
                 required
-                placeholder="e.g. SF-LON-48X9"
+                placeholder="Enter invitation code"
                 value={inviteCode}
                 onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                 className={`w-full min-h-[44px] px-3.5 rounded-lg border ${borderHairline} bg-transparent text-sm tracking-wider uppercase font-semibold`}
@@ -5081,7 +4536,7 @@ function GroupModal({
             <input
               type="text"
               required
-              placeholder="e.g. Coorg Weekend, Studio Flat"
+              placeholder="Enter group name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               className={`w-full min-h-[44px] px-3.5 rounded-lg border ${borderHairline} bg-transparent text-sm`}
@@ -5178,7 +4633,7 @@ function AddPersonModal({
           onSubmit={(e) => {
             e.preventDefault();
             if (!name.trim()) return;
-            onAdd(name, email || `${name.toLowerCase().replace(/\s+/g, '.')}@example.com`);
+            onAdd(name, email);
           }}
           className="p-6 space-y-4"
         >
@@ -5187,7 +4642,7 @@ function AddPersonModal({
             <input
               type="text"
               required
-              placeholder="e.g. Siddharth Rao"
+              placeholder="Enter name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               className={`w-full min-h-[44px] px-3.5 rounded-lg border ${borderHairline} bg-transparent text-sm`}
@@ -5197,7 +4652,7 @@ function AddPersonModal({
             <label className="block text-xs font-semibold mb-1.5">Email address</label>
             <input
               type="email"
-              placeholder="siddharth@example.com"
+              placeholder="Email (optional)"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className={`w-full min-h-[44px] px-3.5 rounded-lg border ${borderHairline} bg-transparent text-sm`}
